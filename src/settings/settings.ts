@@ -99,6 +99,7 @@ export default class Settings {
     static KEY_WRAPAROUND_FOCUS = 'enable-wraparound-focus';
     static KEY_ENABLE_DIRECTIONAL_FOCUS_TILED_ONLY = 'enable-directional-focus-tiled-only';
     static KEY_RESIZE_COMPLEMENTING_WINDOWS = 'resize-complementing-windows';
+    static KEY_UPDATE_LAYOUT_ON_RESIZE = 'update-layout-on-resize';
     static KEY_ENABLE_BLUR_SNAP_ASSISTANT = 'enable-blur-snap-assistant';
     static KEY_ENABLE_BLUR_SELECTED_TILEPREVIEW = 'enable-blur-selected-tilepreview';
     static KEY_ENABLE_MOVE_KEYBINDINGS = 'enable-move-keybindings';
@@ -317,6 +318,14 @@ export default class Settings {
 
     static set RESIZE_COMPLEMENTING_WINDOWS(val: boolean) {
         set_boolean(Settings.KEY_RESIZE_COMPLEMENTING_WINDOWS, val);
+    }
+
+    static get UPDATE_LAYOUT_ON_RESIZE(): boolean {
+        return get_boolean(Settings.KEY_UPDATE_LAYOUT_ON_RESIZE);
+    }
+
+    static set UPDATE_LAYOUT_ON_RESIZE(val: boolean) {
+        set_boolean(Settings.KEY_UPDATE_LAYOUT_ON_RESIZE, val);
     }
 
     static get ENABLE_BLUR_SNAP_ASSISTANT(): boolean {

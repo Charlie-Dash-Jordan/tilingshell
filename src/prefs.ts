@@ -283,6 +283,20 @@ export default class TilingShellExtensionPreferences extends ExtensionPreference
             ),
         );
         behaviourGroup.add(resizeComplementingRow);
+        
+        const updateLayoutOnResizeRow = this._buildSwitchRow(
+            Settings.KEY_UPDATE_LAYOUT_ON_RESIZE,
+            _('Update layout after resizing tiled windows'),
+            _(
+                'Keep the tiled layout in sync with resized windows on the current workspace and display',
+            ),
+        );
+        Settings.bind(
+            Settings.KEY_RESIZE_COMPLEMENTING_WINDOWS,
+            updateLayoutOnResizeRow,
+            'sensitive',
+        );
+        behaviourGroup.add(updateLayoutOnResizeRow);
 
         const restoreToOriginalSizeRow = this._buildSwitchRow(
             Settings.KEY_RESTORE_WINDOW_ORIGINAL_SIZE,

@@ -87,6 +87,11 @@
             <summary>Enable auto-resize of the complementing tiled windows</summary>
             <description>When a tiled window is resized, auto-resize the other tiled windows near it.</description>
         </key>
+        <key name="update-layout-on-resize" type="b">
+            <default>false</default>
+            <summary>Update layout when tiled windows are resized</summary>
+            <description>When tiled windows are resized, temporarily update the layout to match. Applies to the current workspace and monitor. Resets when the layout changes, resizing complementing windows is disabled, or the shell restarts.</description>
+        </key>
         <key name="enable-blur-snap-assistant" type="b">
             <default>false</default>
             <summary>Enable Snap Assistant blur</summary>
