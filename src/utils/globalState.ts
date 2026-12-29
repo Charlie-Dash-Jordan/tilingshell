@@ -37,6 +37,8 @@ export default class GlobalState extends GObject.Object {
 
     private _signals: SignalHandling;
     private _layouts: Layout[];
+    // _liveLayouts is where we keep track of dynamically resized layouts
+    private _liveLayouts: Map<Meta.Workspace, Map<number, Layout>>;
     private _tilePreviewAnimationTime: number;
     // if workspaces are reordered, we use this map to know which layouts where selected
     // to each workspace and we save the new ordering in the settings
@@ -52,6 +54,7 @@ export default class GlobalState extends GObject.Object {
         if (this._instance) {
             this._instance._signals.disconnect();
             this._instance._layouts = [];
+            this._instance._liveLayouts.clear();
             this._instance = null;
         }
     }
@@ -61,6 +64,7 @@ export default class GlobalState extends GObject.Object {
 
         this._signals = new SignalHandling();
         this._layouts = Settings.get_layouts_json();
+        this._liveLayouts = new Map();
         this._tilePreviewAnimationTime = 100;
         this._selected_layouts = new Map();
         this.validate_selected_layouts();
@@ -299,7 +303,32 @@ export default class GlobalState extends GObject.Object {
 
     public getSelectedLayoutOfMonitor(
         monitorIndex: number,
-        workspaceIndex: number,
+        workspaceIndex: number
+    ): Layout {
+        const liveLayout = this._getLiveLayoutOfMonitor(
+            monitorIndex,
+            workspaceIndex
+        );
+        return (
+            liveLayout ??
+            this._getSavedLayoutOfMonitor(monitorIndex, workspaceIndex)
+        );
+    }
+
+    private _getLiveLayoutOfMonitor(
+        monitorIndex: number,
+        workspaceIndex: number
+    ): Layout | undefined {
+        const workspace =
+            global.workspaceManager.get_workspace_by_index(workspaceIndex);
+        if (!workspace) return undefined;
+
+        return this._liveLayouts.get(workspace)?.get(monitorIndex);
+    }
+
+    private _getSavedLayoutOfMonitor(
+        monitorIndex: number,
+        workspaceIndex: number
     ): Layout {
         const selectedLayouts = Settings.get_selected_layouts();
         if (workspaceIndex < 0 || workspaceIndex >= selectedLayouts.length)
@@ -364,5 +393,35 @@ export default class GlobalState extends GObject.Object {
         }
 
         Settings.save_selected_layouts(selected);
+    }
+
+    public setLiveLayout(
+        monitorIndex: number,
+        workspace: Meta.Workspace,
+        layout: Layout
+    ) {
+        if (
+            !Settings.UPDATE_LAYOUT_ON_RESIZE ||
+            !Settings.RESIZE_COMPLEMENTING_WINDOWS
+        ) {
+            return;
+        }
+
+        if (
+            !workspace ||
+            monitorIndex < 0 ||
+            monitorIndex >= Main.layoutManager.monitors.length
+        ) {
+            return;
+        }
+
+        let monitorToLayoutMap = this._liveLayouts.get(workspace);
+        if (!monitorToLayoutMap) {
+            monitorToLayoutMap = new Map();
+            this._liveLayouts.set(workspace, monitorToLayoutMap);
+        }
+        monitorToLayoutMap.set(monitorIndex, layout);
+
+        this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
     }
 }
