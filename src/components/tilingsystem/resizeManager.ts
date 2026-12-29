@@ -6,9 +6,20 @@ import { getWindows } from '../../utils/ui';
 
 export class ResizingManager {
     private _signals: SignalHandling | null;
+    private _onResizeEnd: (
+        window: Meta.Window,
+        otherWindows: Meta.Window[]
+    ) => void;
 
-    constructor() {
+    private _otherWindowsByWindow: Map<Meta.Window, Meta.Window[]>;
+
+    constructor(resizeEndCallback: (
+        window: Meta.Window,
+        otherWindows: Meta.Window[]
+    ) => void) {
         this._signals = null;
+        this._onResizeEnd = resizeEndCallback;
+        this._otherWindowsByWindow = new Map();
     }
 
     public enable() {
@@ -113,7 +124,7 @@ export class ResizingManager {
                 otherWindow !== window &&
                 !otherWindow.minimized,
         );
-        if (otherTiledWindows.length === 0) return;
+        // continue, solo window still needs to resize to update live layout
 
         const verticalAdjacentWindows = verticalSide[0]
             ? this._findAdjacent(
@@ -159,6 +170,14 @@ export class ResizingManager {
         });
 
         const windowsToResize = Array.from(windowsMap.values());
+
+        // store affected windows to update live layout from them later in onWindowResizeEnd
+        this._otherWindowsByWindow.set(
+            window,
+            windowsToResize.map(
+                ([otherWindow]) => otherWindow
+            )
+        );
 
         this._signals.connect(
             window,
@@ -283,6 +302,11 @@ export class ResizingManager {
 
     private _onWindowResizingEnd(window: Meta.Window) {
         if (this._signals) this._signals.disconnect(window);
+
+        const otherWindows = this._otherWindowsByWindow.get(window);
+        if (!otherWindows) return;
+        this._otherWindowsByWindow.delete(window);
+        this._onResizeEnd(window, otherWindows);
     }
 
     private _onResizingWindow(

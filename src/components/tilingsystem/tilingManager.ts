@@ -331,6 +331,14 @@ export class TilingManager {
         (window as ExtendedWindow).assignedTile = undefined;
     }
 
+    public onWindowResizeEnd(
+        _window: Meta.Window,
+        _otherWindows: Meta.Window[],
+    ): void {
+        // this function will handle what happens after a window is resized.
+        // this will pass info down to the layout live layout managing functions.
+    }
+
     public onKeyboardMoveWindow(
         window: Meta.Window,
         direction: KeyBindingsDirection,

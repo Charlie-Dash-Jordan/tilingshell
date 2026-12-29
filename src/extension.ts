@@ -163,7 +163,14 @@ export default class TilingShellExtension extends Extension {
             this._setupSignals();
         }
 
-        this._resizingManager = new ResizingManager();
+        this._resizingManager = new ResizingManager(
+            (window: Meta.Window, otherWindows: Meta.Window[]) => {
+                const monitorIndex = window.get_monitor();
+                const manager = this._tilingManagers[monitorIndex];
+                if (!manager) return;
+                manager.onWindowResizeEnd(window, otherWindows);
+            }
+        );
         this._resizingManager.enable();
 
         if (this._windowBorderManager) this._windowBorderManager.destroy();
