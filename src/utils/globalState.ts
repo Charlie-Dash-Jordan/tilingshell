@@ -220,12 +220,21 @@ export default class GlobalState extends GObject.Object {
             'workspace-removed',
             () => {
                 const newMap: Map<Meta.Workspace, string[]> = new Map();
+                const newLiveMap: Map<
+                    Meta.Workspace,
+                    Map<number, Layout>
+                > = new Map();
+                const oldLiveCount = this._liveLayouts.size;
                 const n_workspaces = global.workspaceManager.get_n_workspaces();
                 const to_be_saved: string[][] = [];
                 for (let i = 0; i < n_workspaces; i++) {
                     const ws =
                         global.workspaceManager.get_workspace_by_index(i);
                     if (!ws) continue;
+                    const map = this._liveLayouts.get(ws);
+                    if (map) {
+                        newLiveMap.set(ws, map);
+                    }
                     const monitors_layouts = this._selected_layouts.get(ws);
                     if (!monitors_layouts) continue;
 
@@ -237,6 +246,10 @@ export default class GlobalState extends GObject.Object {
 
                 this._selected_layouts.clear();
                 this._selected_layouts = newMap;
+                this._liveLayouts = newLiveMap;
+                if (oldLiveCount !== newLiveMap.size) {
+                    this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+                }
                 debug('deleted workspace');
             },
         );
@@ -249,6 +262,12 @@ export default class GlobalState extends GObject.Object {
                 debug('reordered workspaces');
             },
         );
+
+        this._signals.connect(Main.layoutManager, 'monitors-changed', () => {
+            if (this._clearAllLiveLayouts()) {
+                this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+            }
+        });
     }
 
     public validate_selected_layouts() {
