@@ -92,6 +92,9 @@ export default class GlobalState extends GObject.Object {
                 const selected_layouts = Settings.get_selected_layouts();
                 if (selected_layouts.length === 0) {
                     this.validate_selected_layouts();
+                    if (this._clearAllLiveLayouts()) {
+                        this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+                    }
                     return;
                 }
 
@@ -113,6 +116,28 @@ export default class GlobalState extends GObject.Object {
                         monitors_layouts.pop();
 
                     this._selected_layouts.set(ws, monitors_layouts);
+                }
+
+                // for each workspace key and monitor entry in _liveLayouts,
+                // compare liveLayout.id against the saved selection
+                let removed = false;
+                this._liveLayouts.forEach((map, workspace) => {
+                    for (const [monitorIndex, liveLayout] of map) {
+                        const savedLayout = this._getSavedLayoutOfMonitor(
+                            monitorIndex,
+                            workspace.index(),
+                        );
+                        if (savedLayout.id !== liveLayout.id) {
+                            map.delete(monitorIndex);
+                            removed = true;
+                        }
+                    }
+                    if (map.size === 0) {
+                        this._liveLayouts.delete(workspace);
+                    }
+                });
+                if (removed) {
+                    this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
                 }
             },
         );
@@ -386,6 +411,7 @@ export default class GlobalState extends GObject.Object {
         monitorIndex: number,
     ) {
         const selected = Settings.get_selected_layouts();
+        let savedLastWs: Meta.Workspace | null = null;
 
         if (Settings.SYNC_LAYOUT_ACROSS_WORKSPACES) {
             for (let i = 0; i < selected.length; i++) {
@@ -413,11 +439,30 @@ export default class GlobalState extends GObject.Object {
                 );
                 if (!tiledWindows) {
                     selected[lastWs.index()][monitorIndex] = layoutToSelectId;
+                    savedLastWs = lastWs;
                 }
             }
         }
 
         Settings.save_selected_layouts(selected);
+
+        let cleared = false;
+        if (Settings.SYNC_LAYOUT_ACROSS_WORKSPACES) {
+            cleared = this._clearLiveLayoutsForMonitor(monitorIndex);
+        } else {
+            cleared = this._clearLiveLayoutOfMonitor(
+                monitorIndex,
+                global.workspaceManager.get_active_workspace()
+            );
+            if (savedLastWs) {
+                cleared =
+                    this._clearLiveLayoutOfMonitor(monitorIndex, savedLastWs) ||
+                    cleared;
+            }
+        }
+        if (cleared) {
+            this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+        }
     }
 
     private _clearAllLiveLayouts(): boolean {
