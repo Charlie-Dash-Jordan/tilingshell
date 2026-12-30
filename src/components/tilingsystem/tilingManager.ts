@@ -332,11 +332,146 @@ export class TilingManager {
     }
 
     public onWindowResizeEnd(
-        _window: Meta.Window,
-        _otherWindows: Meta.Window[],
+        window: Meta.Window,
+        otherWindows: Meta.Window[],
     ): void {
-        // this function will handle what happens after a window is resized.
-        // this will pass info down to the layout live layout managing functions.
+        if (
+            !Settings.UPDATE_LAYOUT_ON_RESIZE ||
+            !Settings.RESIZE_COMPLEMENTING_WINDOWS
+        ) {
+            return;
+        }
+        if (!window || window.get_monitor() !== this._monitor.index) return;
+
+        const workspace = window.get_workspace();
+        if (!workspace) return;
+        const tilingLayout = this._workspaceTilingLayout.get(workspace);
+        if (!tilingLayout) return;
+
+        // log: this._debug
+        // need to log: window id, workspace/monitor, get_frame_rect(),
+        // old assignedTile, matched tile index, expanded tile rect/new tile,
+        // and whether setLiveLayout was called
+
+        // filter to affected windows
+        const affectedWindows = [window, ...otherWindows].filter(win => {
+            if (!win) return false;
+            if (
+                win.get_monitor() !== this._monitor.index ||
+                win.get_workspace()?.index() !== workspace.index()
+            ) {
+                return false;
+            }
+            if (!(win as ExtendedWindow).assignedTile) return false;
+            if (
+                win.minimized ||
+                win.maximizedHorizontally ||
+                win.maximizedVertically ||
+                win.is_fullscreen()
+            ) {
+                return false;
+            }
+            return true;
+        });
+        if (affectedWindows.length === 0) {
+            return;
+        }
+
+        // read the effective layout and copy its tiles
+        const baseLayout = GlobalState.get().getSelectedLayoutOfMonitor(
+            this._monitor.index,
+            workspace.index()
+        );
+        const updatedTiles = baseLayout.tiles.map(
+            tile => new Tile({ ...tile, groups: [...tile.groups] })
+        );
+
+        // build a new layout by copying the base layout's tiles.
+        // never modify the base layout
+        const innerGaps = tilingLayout.innerGaps;
+        const outerGaps = tilingLayout.outerGaps;
+        const xTolerance = Math.max(2, outerGaps.left + outerGaps.right);
+        const yTolerance = Math.max(2, outerGaps.top + outerGaps.bottom);
+        const scalingFactor = this._enableScaling
+            ? getScalingFactorOf(tilingLayout)[1]
+            : 1;
+        const pendingUpdates: [Meta.Window, Tile][] = [];
+        for (const win of affectedWindows) {
+            // get the window's tile
+            const assignedTile = (win as ExtendedWindow).assignedTile;
+            if (!assignedTile) return; // we already have asserted that this win has a tile
+
+            const assignedRect = TileUtils.apply_props(
+                assignedTile,
+                this._workArea
+            );
+
+            // find the base tile index that matches the assigned rectangle
+            const tileIndex = baseLayout.tiles.findIndex(baseTile => {
+                const baseRect = TileUtils.apply_props(
+                    baseTile,
+                    this._workArea
+                );
+                return (
+                    Math.abs(baseRect.x - assignedRect.x) <= xTolerance &&
+                    Math.abs(baseRect.y - assignedRect.y) <= yTolerance &&
+                    Math.abs(baseRect.width - assignedRect.width) <=
+                        xTolerance &&
+                    Math.abs(baseRect.height - assignedRect.height) <=
+                        yTolerance
+                );
+            });
+            if (tileIndex === -1) return;
+
+            // check where the window is attached to the outside rectangle of the screen
+            const frameRect = win.get_frame_rect();
+            const outerFrameRect = buildRectangle({
+                x: frameRect.x - outerGaps.left * scalingFactor,
+                y: frameRect.y - outerGaps.top * scalingFactor,
+                width:
+                    frameRect.width +
+                    (outerGaps.left + outerGaps.right) * scalingFactor,
+                height:
+                    frameRect.height +
+                    (outerGaps.top + outerGaps.bottom) * scalingFactor,
+            });
+            const { isTop, isRight, isBottom, isLeft } =
+                isTileOnContainerBorder(outerFrameRect, this._workArea);
+            const topGap =
+                (isTop ? outerGaps.top : innerGaps.top / 2) * scalingFactor;
+            const rightGap =
+                (isRight ? outerGaps.right : innerGaps.right / 2) *
+                scalingFactor;
+            const bottomGap =
+                (isBottom ? outerGaps.bottom : innerGaps.bottom / 2) *
+                scalingFactor;
+            const leftGap =
+                (isLeft ? outerGaps.left : innerGaps.left / 2) * scalingFactor;
+            const expandedRect = buildRectangle({
+                x: frameRect.x - leftGap,
+                y: frameRect.y - topGap,
+                width: frameRect.width + leftGap + rightGap,
+                height: frameRect.height + topGap + bottomGap,
+            });
+            // build the new tile, get groups from base layout tile, and queue update
+            const newTile = TileUtils.build_tile(expandedRect, this._workArea);
+            newTile.groups = [...baseLayout.tiles[tileIndex].groups];
+            updatedTiles[tileIndex] = newTile;
+            pendingUpdates.push([win, newTile]);
+        }
+
+        for (const [win, newTile] of pendingUpdates) {
+            (win as ExtendedWindow).assignedTile = new Tile({
+                ...newTile,
+                groups: [...newTile.groups],
+            });
+        }
+        const newLayout = new Layout(updatedTiles, baseLayout.id);
+        GlobalState.get().setLiveLayout(
+            this._monitor.index,
+            workspace,
+            newLayout
+        );
     }
 
     public onKeyboardMoveWindow(
