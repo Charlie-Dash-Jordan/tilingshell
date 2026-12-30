@@ -367,6 +367,7 @@ export default class GlobalState extends GObject.Object {
     set layouts(layouts: Layout[]) {
         this._layouts = layouts;
         Settings.save_layouts_json(layouts);
+        this._clearAllLiveLayouts();
         this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
     }
 
