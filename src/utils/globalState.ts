@@ -80,6 +80,7 @@ export default class GlobalState extends GObject.Object {
             Settings.KEY_SETTING_LAYOUTS_JSON,
             () => {
                 this._layouts = Settings.get_layouts_json();
+                this._clearAllLiveLayouts();
                 this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
             },
         );
@@ -114,6 +115,30 @@ export default class GlobalState extends GObject.Object {
                     this._selected_layouts.set(ws, monitors_layouts);
                 }
             },
+        );
+
+        // shared arrow function for 2 setting toggles
+        const clearLiveLayoutsOnSettingsChangeFunc = () => {
+            if (
+                !Settings.UPDATE_LAYOUT_ON_RESIZE ||
+                !Settings.RESIZE_COMPLEMENTING_WINDOWS
+            ) {
+                if (this._clearAllLiveLayouts()) {
+                    this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+                }
+            }
+        };
+
+        this._signals.connect(
+            Settings,
+            Settings.KEY_UPDATE_LAYOUT_ON_RESIZE,
+            clearLiveLayoutsOnSettingsChangeFunc
+        );
+
+        this._signals.connect(
+            Settings,
+            Settings.KEY_RESIZE_COMPLEMENTING_WINDOWS,
+            clearLiveLayoutsOnSettingsChangeFunc
         );
 
         this._signals.connect(
@@ -393,6 +418,33 @@ export default class GlobalState extends GObject.Object {
         }
 
         Settings.save_selected_layouts(selected);
+    }
+
+    private _clearAllLiveLayouts(): boolean {
+        if (this._liveLayouts.size === 0) return false;
+        this._liveLayouts.clear();
+        return true;
+    }
+
+    private _clearLiveLayoutsForMonitor(monitorIndex: number): boolean {
+        let removed = false;
+        this._liveLayouts.forEach((map, workspace) => {
+            if (map.delete(monitorIndex)) removed = true;
+            if (map.size === 0) {
+                this._liveLayouts.delete(workspace);
+            }
+        });
+        return removed;
+    }
+
+    private _clearLiveLayoutOfMonitor(monitorIndex: number, workspace: Meta.Workspace): boolean {
+        const map = this._liveLayouts.get(workspace);
+        if (!map) return false;
+        const removed = map.delete(monitorIndex);
+        if (map.size === 0) {
+            this._liveLayouts.delete(workspace);
+        }
+        return removed;
     }
 
     public setLiveLayout(
