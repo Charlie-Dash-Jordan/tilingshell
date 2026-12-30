@@ -342,11 +342,6 @@ export class TilingManager {
         const tilingLayout = this._workspaceTilingLayout.get(workspace);
         if (!tilingLayout) return;
 
-        // log: this._debug
-        // need to log: window id, workspace/monitor, get_frame_rect(),
-        // old assignedTile, matched tile index, expanded tile rect/new tile,
-        // and whether setLiveLayout was called
-
         // filter to affected windows
         const affectedWindows = [window, ...otherWindows].filter(win => {
             if (!win) return false;

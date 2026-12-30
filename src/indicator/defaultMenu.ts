@@ -85,9 +85,11 @@ class LayoutsRow extends St.BoxLayout {
                 layoutHeight,
                 layoutWidth,
             );
+            // click on same button as layout allowed -> useful for resetting live
+            // layout, and keeps consistent UX with clicking the other ones.
             btn.connect(
                 'clicked',
-                () => !btn.checked && this.emit('selected-layout', lay.id),
+                () => this.emit('selected-layout', lay.id),
             );
             if (ind === selectedIndex) btn.set_checked(true);
             return btn;
