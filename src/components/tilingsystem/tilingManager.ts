@@ -166,33 +166,27 @@ export class TilingManager {
      *  - handle grabbed window's movement.
      */
     public enable() {
+        const relayoutWorkspaceFunc = () => {
+            // clearing or changing a live layout must refresh all workspace
+            // layouts, not just the active one. alternative is leaving stale
+            // live layouts and resetting them when visited.
+            this._workspaceTilingLayout.forEach((tilingLayout, ws) => {
+                const layout = GlobalState.get().getSelectedLayoutOfMonitor(
+                    this._monitor.index,
+                    ws.index()
+                );
+                tilingLayout.relayout({ layout });
+            });
+        };
         this._signals.connect(
             Settings,
             Settings.KEY_SETTING_SELECTED_LAYOUTS,
-            () => {
-                const ws = global.workspaceManager.get_active_workspace();
-                if (!ws) return;
-
-                const layout = GlobalState.get().getSelectedLayoutOfMonitor(
-                    this._monitor.index,
-                    ws.index(),
-                );
-                this._workspaceTilingLayout.get(ws)?.relayout({ layout });
-            },
+            relayoutWorkspaceFunc
         );
         this._signals.connect(
             GlobalState.get(),
             GlobalState.SIGNAL_LAYOUTS_CHANGED,
-            () => {
-                const ws = global.workspaceManager.get_active_workspace();
-                if (!ws) return;
-
-                const layout = GlobalState.get().getSelectedLayoutOfMonitor(
-                    this._monitor.index,
-                    ws.index(),
-                );
-                this._workspaceTilingLayout.get(ws)?.relayout({ layout });
-            },
+            relayoutWorkspaceFunc
         );
 
         this._signals.connect(Settings, Settings.KEY_INNER_GAPS, () => {
