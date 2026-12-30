@@ -376,54 +376,55 @@ export class TilingManager {
             this._monitor.index,
             workspace.index()
         );
+
+        // build a new layout by copying the base layout's tiles.
+        // never modify the base layout
         const updatedTiles = baseLayout.tiles.map(
             tile => new Tile({ ...tile, groups: [...tile.groups] })
         );
 
-        // build a new layout by copying the base layout's tiles.
-        // never modify the base layout
+        // find tile index via geometry
         const innerGaps = tilingLayout.innerGaps;
         const outerGaps = tilingLayout.outerGaps;
         const xTolerance = Math.max(2, outerGaps.left + outerGaps.right);
         const yTolerance = Math.max(2, outerGaps.top + outerGaps.bottom);
-        const scalingFactor = this._enableScaling
-            ? getScalingFactorOf(tilingLayout)[1]
-            : 1;
-        const pendingUpdates: [Meta.Window, Tile][] = [];
-        const matchedTileRects = new Map<
-            number,
-            { oldRect: Mtk.Rectangle; newRect: Mtk.Rectangle }
-        >();
-        for (const win of affectedWindows) {
-            // get the window's tile
-            const assignedTile = (win as ExtendedWindow).assignedTile;
-            if (!assignedTile) return; // we already have asserted that this win has a tile
+        const findTileIndex = (tile: Tile) => {
+            const tileRect = TileUtils.apply_props(tile, this._workArea);
 
-            const assignedRect = TileUtils.apply_props(
-                assignedTile,
-                this._workArea
-            );
-
-            // find the base tile index that matches the assigned rectangle
-            const tileIndex = baseLayout.tiles.findIndex(baseTile => {
+            return baseLayout.tiles.findIndex(baseTile => {
                 const baseRect = TileUtils.apply_props(
                     baseTile,
                     this._workArea
                 );
                 return (
-                    Math.abs(baseRect.x - assignedRect.x) <= xTolerance &&
-                    Math.abs(baseRect.y - assignedRect.y) <= yTolerance &&
-                    Math.abs(baseRect.width - assignedRect.width) <=
-                        xTolerance &&
-                    Math.abs(baseRect.height - assignedRect.height) <=
-                        yTolerance
+                    Math.abs(baseRect.x - tileRect.x) <= xTolerance &&
+                    Math.abs(baseRect.y - tileRect.y) <= yTolerance &&
+                    Math.abs(baseRect.width - tileRect.width) <= xTolerance &&
+                    Math.abs(baseRect.height - tileRect.height) <= yTolerance
                 );
             });
+        };
+
+        const scalingFactor = this._enableScaling
+            ? getScalingFactorOf(tilingLayout)[1]
+            : 1;
+        const matchedTileRects = new Map<
+            number,
+            { oldRect: Mtk.Rectangle; newRect: Mtk.Rectangle }
+        >();
+        const changedTileIndices = new Set<number>();
+
+        for (const win of affectedWindows) {
+            // get the window's tile
+            const assignedTile = (win as ExtendedWindow).assignedTile;
+            if (!assignedTile) return; // we already have asserted that this win has a tile
+
+            // find the base tile index that matches the assigned rectangle
+            const tileIndex = findTileIndex(assignedTile);
             if (tileIndex === -1) return;
             if (matchedTileRects.has(tileIndex)) {
                 // windows can claim the same tile, and should be resized together.
                 // we don't want to re-build the new tile if it already exists
-                pendingUpdates.push([win, updatedTiles[tileIndex]]);
                 continue;
             }
             const oldRect = TileUtils.apply_props(
@@ -443,8 +444,19 @@ export class TilingManager {
                     frameRect.height +
                     (outerGaps.top + outerGaps.bottom) * scalingFactor,
             });
-            const { isTop, isRight, isBottom, isLeft } =
-                isTileOnContainerBorder(outerFrameRect, this._workArea);
+
+            const borderTolerance = 1;
+            const isLeft =
+                outerFrameRect.x <= this._workArea.x + borderTolerance;
+            const isTop =
+                outerFrameRect.y <= this._workArea.y + borderTolerance;
+            const isRight =
+                outerFrameRect.x + outerFrameRect.width >=
+                this._workArea.x + this._workArea.width - borderTolerance;
+            const isBottom =
+                outerFrameRect.y + outerFrameRect.height >=
+                this._workArea.y + this._workArea.height - borderTolerance;
+
             const topGap =
                 (isTop ? outerGaps.top : innerGaps.top / 2) * scalingFactor;
             const rightGap =
@@ -455,36 +467,66 @@ export class TilingManager {
                 scalingFactor;
             const leftGap =
                 (isLeft ? outerGaps.left : innerGaps.left / 2) * scalingFactor;
+
+            // clamp expandedRect to work area, so that when windows with minimum
+            // widths are tiled in narrow tiles and resized the live layout
+            // tile is still bounded by the work area + outer gap
+            const expandedLeft = frameRect.x - leftGap;
+            const expandedTop = frameRect.y - topGap;
+            const expandedRight = frameRect.x + frameRect.width + rightGap;
+            const expandedBottom = frameRect.y + frameRect.height + bottomGap;
+            const clampedLeft = Math.max(expandedLeft, this._workArea.x);
+            const clampedTop = Math.max(expandedTop, this._workArea.y);
+            const clampedRight = Math.min(
+                expandedRight,
+                this._workArea.x + this._workArea.width
+            );
+            const clampedBottom = Math.min(
+                expandedBottom,
+                this._workArea.y + this._workArea.height
+            );
             const expandedRect = buildRectangle({
-                x: frameRect.x - leftGap,
-                y: frameRect.y - topGap,
-                width: frameRect.width + leftGap + rightGap,
-                height: frameRect.height + topGap + bottomGap,
+                x: clampedLeft,
+                y: clampedTop,
+                width: clampedRight - clampedLeft,
+                height: clampedBottom - clampedTop,
             });
+
             // build the new tile, get groups from base layout tile, and queue update
             const newTile = TileUtils.build_tile(expandedRect, this._workArea);
             const newRect = TileUtils.apply_props(newTile, this._workArea);
             matchedTileRects.set(tileIndex, { oldRect, newRect });
             newTile.groups = [...baseLayout.tiles[tileIndex].groups];
+            changedTileIndices.add(tileIndex);
             updatedTiles[tileIndex] = newTile;
-            pendingUpdates.push([win, newTile]);
         }
 
         if (
             !this._reflowUnmatchedTiles(
                 baseLayout,
                 updatedTiles,
-                matchedTileRects
+                matchedTileRects,
+                changedTileIndices
             )
         ) {
             // reflow failed, don't update anything
             return;
         }
 
-        for (const [win, newTile] of pendingUpdates) {
-            (win as ExtendedWindow).assignedTile = new Tile({
-                ...newTile,
-                groups: [...newTile.groups],
+        // sync all windows on this workspace + monitor
+        for (const win of getWindows(workspace)) {
+            if (win.get_monitor() !== this._monitor.index) continue;
+            const extWin = win as ExtendedWindow;
+            if (!extWin.assignedTile) continue;
+
+            const tileIndex = findTileIndex(extWin.assignedTile);
+            if (tileIndex === -1 || !changedTileIndices.has(tileIndex)) {
+                continue;
+            }
+
+            extWin.assignedTile = new Tile({
+                ...updatedTiles[tileIndex],
+                groups: [...updatedTiles[tileIndex].groups],
             });
         }
         const newLayout = new Layout(updatedTiles, baseLayout.id);
@@ -501,7 +543,8 @@ export class TilingManager {
         matchedTileRects: Map<
             number,
             { oldRect: Mtk.Rectangle; newRect: Mtk.Rectangle }
-        >
+        >,
+        changedTileIndices: Set<number>
     ): boolean {
         // false means the reflow would create an invalid tile
         const tolerance = 1;
@@ -663,6 +706,7 @@ export class TilingManager {
                 this._workArea
             );
             reflowedTile.groups = [...baseTile.groups];
+            changedTileIndices.add(i);
             updatedTiles[i] = reflowedTile;
         }
 
