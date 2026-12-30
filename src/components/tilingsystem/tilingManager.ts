@@ -501,6 +501,134 @@ export class TilingManager {
             updatedTiles[tileIndex] = newTile;
         }
 
+        // clamp overlaps between matched tiles caused by a neighbour hitting
+        // its minimum size while the resized window kept growing
+        const overlapTolerance = 1;
+        const clampedIndices = new Set<number>();
+        const matchedTileItems = [...matchedTileRects.entries()];
+
+        const clampVertical = (
+            leftIndex: number,
+            leftRect: Mtk.Rectangle,
+            rightIndex: number,
+            rightRect: Mtk.Rectangle,
+            oldBoundary: number
+        ) => {
+            const leftEdge = leftRect.x + leftRect.width;
+            const rightEdge = rightRect.x;
+            if (leftEdge <= rightEdge + overlapTolerance) return;
+
+            if (
+                Math.abs(leftEdge - oldBoundary) <=
+                Math.abs(rightEdge - oldBoundary)
+            ) {
+                // left tile held its boundary: clamp right tile's left edge
+                const right = rightRect.x + rightRect.width;
+                rightRect.x = leftEdge;
+                rightRect.width = right - leftEdge;
+                clampedIndices.add(rightIndex);
+            } else {
+                // right tile held its boundary: clamp left tile's right edge
+                leftRect.width = rightEdge - leftRect.x;
+                clampedIndices.add(leftIndex);
+            }
+        };
+
+        const clampHorizontal = (
+            topIndex: number,
+            topRect: Mtk.Rectangle,
+            bottomIndex: number,
+            bottomRect: Mtk.Rectangle,
+            oldBoundary: number
+        ) => {
+            const topEdge = topRect.y + topRect.height;
+            const bottomEdge = bottomRect.y;
+            if (topEdge <= bottomEdge + overlapTolerance) return;
+
+            if (
+                Math.abs(topEdge - oldBoundary) <=
+                Math.abs(bottomEdge - oldBoundary)
+            ) {
+                const bottom = bottomRect.y + bottomRect.height;
+                bottomRect.y = topEdge;
+                bottomRect.height = bottom - topEdge;
+                clampedIndices.add(bottomIndex);
+            } else {
+                topRect.height = bottomEdge - topRect.y;
+                clampedIndices.add(topIndex);
+            }
+        };
+
+        for (let i = 0; i < matchedTileItems.length; i++) {
+            for (let j = i + 1; j < matchedTileItems.length; j++) {
+                const [indexA, rectsA] = matchedTileItems[i];
+                const [indexB, rectsB] = matchedTileItems[j];
+                const oldRectA = rectsA.oldRect;
+                const oldRectB = rectsB.oldRect;
+                const newRectA = rectsA.newRect;
+                const newRectB = rectsB.newRect;
+
+                const aRight = oldRectA.x + oldRectA.width;
+                const bLeft = oldRectB.x;
+                const bRight = oldRectB.x + oldRectB.width;
+                const aBottom = oldRectA.y + oldRectA.height;
+                const bTop = oldRectB.y;
+                const bBottom = oldRectB.y + oldRectB.height;
+
+                if (Math.abs(aRight - bLeft) <= overlapTolerance) {
+                    clampVertical(indexA, newRectA, indexB, newRectB, aRight);
+                } else if (Math.abs(bRight - oldRectA.x) <= overlapTolerance) {
+                    clampVertical(indexB, newRectB, indexA, newRectA, bRight);
+                } else if (Math.abs(aBottom - bTop) <= overlapTolerance) {
+                    clampHorizontal(
+                        indexA,
+                        newRectA,
+                        indexB,
+                        newRectB,
+                        aBottom
+                    );
+                } else if (Math.abs(bBottom - oldRectA.y) <= overlapTolerance) {
+                    clampHorizontal(
+                        indexB,
+                        newRectB,
+                        indexA,
+                        newRectA,
+                        bBottom
+                    );
+                }
+            }
+        }
+
+        for (const index of clampedIndices) {
+            const matched = matchedTileRects.get(index);
+            if (!matched) continue;
+            const rect = matched.newRect;
+            if (
+                rect.width <= overlapTolerance ||
+                rect.height <= overlapTolerance
+            ) {
+                // clamping produced an invalid tile, don't update anything
+                return;
+            }
+
+            const clampedTile = TileUtils.build_tile(
+                buildRectangle({
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                }),
+                this._workArea
+            );
+            clampedTile.groups = [...baseLayout.tiles[index].groups];
+            updatedTiles[index] = clampedTile;
+            changedTileIndices.add(index);
+            matched.newRect = TileUtils.apply_props(
+                clampedTile,
+                this._workArea
+            );
+        }
+
         if (
             !this._reflowUnmatchedTiles(
                 baseLayout,
