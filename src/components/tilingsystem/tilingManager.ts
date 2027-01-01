@@ -378,26 +378,87 @@ export class TilingManager {
             tile => new Tile({ ...tile, groups: [...tile.groups] })
         );
 
-        // find tile index via geometry
+        // get static layout gaps and tolerances once.
         const innerGaps = tilingLayout.innerGaps;
         const outerGaps = tilingLayout.outerGaps;
         const xTolerance = Math.max(2, outerGaps.left + outerGaps.right);
         const yTolerance = Math.max(2, outerGaps.top + outerGaps.bottom);
-        const findTileIndex = (tile: Tile) => {
+        
+        const unionOfRects = (rects: Mtk.Rectangle[]): Mtk.Rectangle => {
+            return rects.reduce(
+                (unionRect, rect) => unionRect.union(rect),
+                rects[0].copy()
+            );
+        };
+        
+        // find tile index via geometry, also for spanned tiles
+        const findCoveredTileIndices = (
+            tile: Tile
+        ): { indices: number[]; unionRect: Mtk.Rectangle } | undefined => {
             const tileRect = TileUtils.apply_props(tile, this._workArea);
+            const baseRects = baseLayout.tiles.map(baseTile =>
+                TileUtils.apply_props(baseTile, this._workArea)
+            );
 
-            return baseLayout.tiles.findIndex(baseTile => {
-                const baseRect = TileUtils.apply_props(
-                    baseTile,
-                    this._workArea
-                );
-                return (
+            // check for exact matches first (not spanned tiles)
+            for (const [tileIndex, baseRect] of baseRects.entries()) {
+                if (
                     Math.abs(baseRect.x - tileRect.x) <= xTolerance &&
                     Math.abs(baseRect.y - tileRect.y) <= yTolerance &&
                     Math.abs(baseRect.width - tileRect.width) <= xTolerance &&
                     Math.abs(baseRect.height - tileRect.height) <= yTolerance
-                );
-            });
+                ) {
+                    return {
+                        indices: [tileIndex],
+                        unionRect: baseRects[tileIndex],
+                    };
+                }
+            }
+
+            // next check for spans: collect indices fully inside tileRect
+            const spannedIndices: number[] = baseRects
+                .map((baseRect, tileIndex) => {
+                    if (
+                        baseRect.x >= tileRect.x - xTolerance &&
+                        baseRect.y >= tileRect.y - yTolerance &&
+                        baseRect.x + baseRect.width <=
+                            tileRect.x + tileRect.width + xTolerance &&
+                        baseRect.y + baseRect.height <=
+                            tileRect.y + tileRect.height + yTolerance
+                    ) {
+                        return tileIndex;
+                    } else {
+                        return -1;
+                    }
+                })
+                .filter(x => x >= 0);
+            if (spannedIndices.length < 2) return undefined;
+
+            // compute union bounds (the outside edge of the span)
+            const spannedRect = unionOfRects(
+                spannedIndices.map(index => baseRects[index])
+            );
+
+            // verify that the spanned rectangle is close enough to the tile rect
+            // given
+            if (
+                Math.abs(tileRect.x - spannedRect.x) <= xTolerance &&
+                Math.abs(tileRect.y - spannedRect.y) <= yTolerance &&
+                Math.abs(
+                    tileRect.x +
+                        tileRect.width -
+                        (spannedRect.x + spannedRect.width)
+                ) <= xTolerance &&
+                Math.abs(
+                    tileRect.y +
+                        tileRect.height -
+                        (spannedRect.y + spannedRect.height)
+                ) <= yTolerance
+            ) {
+                return { indices: spannedIndices, unionRect: spannedRect };
+            } else {
+                return undefined;
+            }
         };
 
         const scalingFactor = this._enableScaling
@@ -414,17 +475,17 @@ export class TilingManager {
             const assignedTile = (win as ExtendedWindow).assignedTile;
             if (!assignedTile) return; // we already have asserted that this win has a tile
 
-            // find the base tile index that matches the assigned rectangle
-            const tileIndex = findTileIndex(assignedTile);
-            if (tileIndex === -1) return;
-            if (matchedTileRects.has(tileIndex)) {
-                // windows can claim the same tile, and should be resized together.
+            // find the base tile indices that match the assigned rectangle
+            const covered = findCoveredTileIndices(assignedTile);
+            if (!covered) return;
+            const { indices: tileIndices, unionRect } = covered;
+            if (tileIndices.some(index => matchedTileRects.has(index))) {
+                // windows can claim the same tile(s), and should be resized together.
                 // we don't want to re-build the new tile if it already exists
                 continue;
             }
-            const oldRect = TileUtils.apply_props(
-                baseLayout.tiles[tileIndex],
-                this._workArea
+            const oldRects = tileIndices.map(index =>
+                TileUtils.apply_props(baseLayout.tiles[index], this._workArea)
             );
 
             // check where the window is attached to the outside rectangle of the screen
@@ -487,13 +548,54 @@ export class TilingManager {
                 height: clampedBottom - clampedTop,
             });
 
-            // build the new tile, get groups from base layout tile, and queue update
-            const newTile = TileUtils.build_tile(expandedRect, this._workArea);
-            const newRect = TileUtils.apply_props(newTile, this._workArea);
-            matchedTileRects.set(tileIndex, { oldRect, newRect });
-            newTile.groups = [...baseLayout.tiles[tileIndex].groups];
-            changedTileIndices.add(tileIndex);
-            updatedTiles[tileIndex] = newTile;
+            // build the new tile(s), get groups from base layout tile, and queue update
+            for (let k = 0; k < tileIndices.length; k++) {
+                const tileIndex = tileIndices[k];
+                const oldRect = oldRects[k];
+
+                // get new edges. used to make sure that single tiles still match
+                // all edges to expandedRect and a resized spanning window only
+                // moves the outer edges of its union.
+                // TODO: should a resized span move its interior edges proportionally?
+                const newLeft =
+                    Math.abs(oldRect.x - unionRect.x) <= 1
+                        ? expandedRect.x
+                        : oldRect.x;
+                const newTop =
+                    Math.abs(oldRect.y - unionRect.y) <= 1
+                        ? expandedRect.y
+                        : oldRect.y;
+                const oldRight = oldRect.x + oldRect.width;
+                const newRight =
+                    Math.abs(oldRight - (unionRect.x + unionRect.width)) <= 1
+                        ? expandedRect.x + expandedRect.width
+                        : oldRight;
+                const oldBottom = oldRect.y + oldRect.height;
+                const newBottom =
+                    Math.abs(oldBottom - (unionRect.y + unionRect.height)) <= 1
+                        ? expandedRect.y + expandedRect.height
+                        : oldBottom;
+                // don't allow 1px or smaller width new tile(s)
+                if (newRight - newLeft <= 1 || newBottom - newTop <= 1) return;
+
+                // build new tile from outside edges of spanned tiles
+                const newTile = TileUtils.build_tile(
+                    buildRectangle({
+                        x: newLeft,
+                        y: newTop,
+                        width: newRight - newLeft,
+                        height: newBottom - newTop,
+                    }),
+                    this._workArea
+                );
+                // reapply base tile groups
+                newTile.groups = [...baseLayout.tiles[tileIndex].groups];
+                const newRect = TileUtils.apply_props(newTile, this._workArea);
+                // mark new tile/index as pending
+                matchedTileRects.set(tileIndex, { oldRect, newRect });
+                changedTileIndices.add(tileIndex);
+                updatedTiles[tileIndex] = newTile;
+            }
         }
 
         // clamp overlaps between matched tiles caused by a neighbour hitting
@@ -642,16 +744,40 @@ export class TilingManager {
             const extWin = win as ExtendedWindow;
             if (!extWin.assignedTile) continue;
 
-            const tileIndex = findTileIndex(extWin.assignedTile);
-            if (tileIndex === -1 || !changedTileIndices.has(tileIndex)) {
+            const covered = findCoveredTileIndices(extWin.assignedTile);
+            if (!covered) continue;
+            const { indices: tileIndices } = covered;
+            if (!tileIndices.some(index => changedTileIndices.has(index)))
                 continue;
-            }
 
-            extWin.assignedTile = new Tile({
-                ...updatedTiles[tileIndex],
-                groups: [...updatedTiles[tileIndex].groups],
-            });
+            if (tileIndices.length === 1) {
+                extWin.assignedTile = new Tile({
+                    ...updatedTiles[tileIndices[0]],
+                    groups: [...updatedTiles[tileIndices[0]].groups],
+                });
+            } else {
+                // in the span case, we need to build a new union tile before
+                // assigning it
+                const unionTile = TileUtils.build_tile(
+                    unionOfRects(
+                        tileIndices.map(index =>
+                            TileUtils.apply_props(
+                                updatedTiles[index],
+                                this._workArea
+                            )
+                        )
+                    ),
+                    this._workArea
+                );
+                unionTile.groups = [...extWin.assignedTile.groups];
+                extWin.assignedTile = new Tile({
+                    ...unionTile,
+                    groups: [...unionTile.groups],
+                });
+            }
         }
+
+        // make the new live layout and save it
         const newLayout = new Layout(updatedTiles, baseLayout.id);
         GlobalState.get().setLiveLayout(
             this._monitor.index,
