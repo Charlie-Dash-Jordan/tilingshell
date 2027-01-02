@@ -383,14 +383,14 @@ export class TilingManager {
         const outerGaps = tilingLayout.outerGaps;
         const xTolerance = Math.max(2, outerGaps.left + outerGaps.right);
         const yTolerance = Math.max(2, outerGaps.top + outerGaps.bottom);
-        
+
         const unionOfRects = (rects: Mtk.Rectangle[]): Mtk.Rectangle => {
             return rects.reduce(
                 (unionRect, rect) => unionRect.union(rect),
                 rects[0].copy()
             );
         };
-        
+
         // find tile index via geometry, also for spanned tiles
         const findCoveredTileIndices = (
             tile: Tile
@@ -598,6 +598,24 @@ export class TilingManager {
             }
         }
 
+        // gather all windows on this workspace+monitor that are tiled, and
+        // save their tile indices for later. empty tiles should be reflowed,
+        // but non-adjacent + non-orthogonal windows should not
+        const protectedTileIndices = new Set<number>();
+        for (const win of getWindows(workspace)) {
+            if (win.get_monitor() !== this._monitor.index) continue;
+            const extWin = win as ExtendedWindow;
+            if (!extWin.assignedTile) continue;
+            const covered = findCoveredTileIndices(extWin.assignedTile);
+            if (!covered || !covered.indices) continue;
+            const indices = covered.indices;
+            // skip stacked windows if we already have them (they'll resize with
+            // the resized window)
+            if (indices.some(i => matchedTileRects.has(i))) continue;
+
+            indices.forEach(i => protectedTileIndices.add(i));
+        }
+
         // clamp overlaps between matched tiles caused by a neighbour hitting
         // its minimum size while the resized window kept growing
         const overlapTolerance = 1;
@@ -731,7 +749,8 @@ export class TilingManager {
                 baseLayout,
                 updatedTiles,
                 matchedTileRects,
-                changedTileIndices
+                changedTileIndices,
+                protectedTileIndices
             )
         ) {
             // reflow failed, don't update anything
@@ -748,6 +767,10 @@ export class TilingManager {
             if (!covered) continue;
             const { indices: tileIndices } = covered;
             if (!tileIndices.some(index => changedTileIndices.has(index)))
+                continue;
+            // unmatched occupied tiles should not be assigned a new tile,
+            // ie match the occupying window
+            if (tileIndices.some(index => protectedTileIndices.has(index)))
                 continue;
 
             if (tileIndices.length === 1) {
@@ -793,7 +816,8 @@ export class TilingManager {
             number,
             { oldRect: Mtk.Rectangle; newRect: Mtk.Rectangle }
         >,
-        changedTileIndices: Set<number>
+        changedTileIndices: Set<number>,
+        protectedTileIndices: Set<number>
     ): boolean {
         // false means the reflow would create an invalid tile
         const tolerance = 1;
@@ -818,130 +842,195 @@ export class TilingManager {
         const baseEdges = baseLayout.tiles.map(tile =>
             edgesOf(TileUtils.apply_props(tile, this._workArea))
         );
+        // reflowed edges is a copied, mutable baseEdges
+        const reflowedEdges = baseEdges.map(
+            edges => [...edges] as [number, number, number, number]
+        );
 
-        // a boundary move carries the old/new coordinate and the groups that
-        // are allowed to follow it. empty groupIds means unrestricted, for
-        // layouts without group metadata.
-        type BoundaryChange = {
+        type TileMove = {
             oldCoord: number;
             newCoord: number;
-            groupIds: Set<number>;
+            start: number;
+            end: number;
         };
-        const verticalChanges: BoundaryChange[] = [];
-        const horizontalChanges: BoundaryChange[] = [];
-
-        // find groups on the matched tile that also contain a tile on the
-        // opposite side of the moved boundary. this scopes the move so an
-        // unrelated boundary aligned at the same coordinate stays put.
-        const findGroupIds = (
-            tileIndex: number,
-            oppositeEdge: number,
-            oldCoord: number
-        ): Set<number> => {
-            const groupIds = new Set<number>();
-            const baseTile = baseLayout.tiles[tileIndex];
-            baseTile.groups.forEach(groupId => {
-                const hasOppositeSideMember = baseLayout.tiles.some(
-                    (otherTile, otherIndex) =>
-                        otherIndex !== tileIndex &&
-                        otherTile.groups.includes(groupId) &&
-                        edgesEqual(
-                            baseEdges[otherIndex][oppositeEdge],
-                            oldCoord
-                        )
-                );
-                if (hasOppositeSideMember) groupIds.add(groupId);
-            });
-            return groupIds;
-        };
-
-        const addChange = (
-            changes: BoundaryChange[],
-            tileIndex: number,
+        const verticalMoves: TileMove[] = [];
+        const horizontalMoves: TileMove[] = [];
+        const addMove = (
+            moves: TileMove[],
             oldCoord: number,
             newCoord: number,
-            oppositeEdge: number
+            start: number,
+            end: number
         ) => {
-            const groupIds = findGroupIds(tileIndex, oppositeEdge, oldCoord);
-            if (
-                baseLayout.tiles[tileIndex].groups.length > 0 &&
-                groupIds.size === 0
-            )
-                return;
-            changes.push({ oldCoord, newCoord, groupIds });
+            const existingMove = moves.find(
+                move =>
+                    edgesEqual(move.oldCoord, oldCoord) &&
+                    edgesEqual(move.newCoord, newCoord) &&
+                    start <= move.end + tolerance &&
+                    move.start <= end + tolerance
+            );
+            if (existingMove) {
+                existingMove.start = Math.min(existingMove.start, start);
+                existingMove.end = Math.max(existingMove.end, end);
+            } else {
+                moves.push({ oldCoord, newCoord, start, end });
+            }
         };
 
         // derive boundary moves from the tiles whose windows were resized
-        matchedTileRects.forEach(({ oldRect, newRect }, tileIndex) => {
+        matchedTileRects.forEach(({ oldRect, newRect }) => {
             const [oldLeft, oldTop, oldRight, oldBottom] = edgesOf(oldRect);
             const [newLeft, newTop, newRight, newBottom] = edgesOf(newRect);
 
             if (!edgesEqual(oldLeft, newLeft)) {
-                // left edge moved: tiles on the left have their right edge on
-                // the old boundary
-                addChange(verticalChanges, tileIndex, oldLeft, newLeft, RIGHT);
+                // left edge moved
+                addMove(verticalMoves, oldLeft, newLeft, oldTop, oldBottom);
             }
             if (!edgesEqual(oldRight, newRight)) {
-                // right edge moved: tiles on the right have their left edge on
-                // the old boundary
-                addChange(verticalChanges, tileIndex, oldRight, newRight, LEFT);
+                // right edge moved
+                addMove(verticalMoves, oldRight, newRight, oldTop, oldBottom);
             }
             if (!edgesEqual(oldTop, newTop)) {
-                // top edge moved: tiles above have their bottom edge on the
-                // old boundary
-                addChange(horizontalChanges, tileIndex, oldTop, newTop, BOTTOM);
+                // top edge moved
+                addMove(horizontalMoves, oldTop, newTop, oldLeft, oldRight);
             }
             if (!edgesEqual(oldBottom, newBottom)) {
-                // bottom edge moved: tiles below have their top edge on the
-                // old boundary
-                addChange(
-                    horizontalChanges,
-                    tileIndex,
+                // bottom edge moved
+                addMove(
+                    horizontalMoves,
                     oldBottom,
                     newBottom,
-                    TOP
+                    oldLeft,
+                    oldRight
                 );
             }
         });
 
-        // apply boundary moves to tiles without a matched window so the whole
-        // layout stays a valid partition without gaps or overlap
+        // loop through vertical and horizontal moves until reflow complete
+        let changed = true;
+        while (changed) {
+            changed = false;
+            for (const move of verticalMoves) {
+                for (let i = 0; i < baseLayout.tiles.length; i++) {
+                    if (matchedTileRects.has(i)) continue;
+                    if (protectedTileIndices.has(i)) continue;
+
+                    const side = [LEFT, RIGHT].find(
+                        s =>
+                            edgesEqual(reflowedEdges[i][s], move.oldCoord) &&
+                            edgesEqual(baseEdges[i][s], move.oldCoord)
+                    );
+                    if (side === undefined) continue;
+                    const candidateStart = baseEdges[i][TOP];
+                    const candidateEnd = baseEdges[i][BOTTOM];
+                    if (
+                        candidateStart > move.end + tolerance ||
+                        move.start > candidateEnd + tolerance
+                    )
+                        // skip non-overlapping perpendicular spans
+                        continue;
+                    // skip a vertical move if a protected tile has left or right
+                    // edge in common with the candidate
+                    let protectedTileExists = false;
+                    for (const j of protectedTileIndices) {
+                        const jLeft = baseEdges[j][LEFT];
+                        const jRight = baseEdges[j][RIGHT];
+                        const maxStart = Math.max(
+                            candidateStart,
+                            baseEdges[j][TOP]
+                        );
+                        const minEnd = Math.min(
+                            candidateEnd,
+                            baseEdges[j][BOTTOM]
+                        );
+                        if (
+                            (edgesEqual(jLeft, move.oldCoord) ||
+                                edgesEqual(jRight, move.oldCoord)) &&
+                            minEnd - maxStart > tolerance
+                        ) {
+                            protectedTileExists = true;
+                            break;
+                        }
+                    }
+                    if (protectedTileExists) continue;
+
+                    // if the candidate passes all the above tests, apply the
+                    // moved edge as a reflow,
+                    reflowedEdges[i][side] = move.newCoord;
+                    move.start = Math.min(candidateStart, move.start);
+                    move.end = Math.max(candidateEnd, move.end);
+                    changed = true;
+                }
+            }
+
+            for (const move of horizontalMoves) {
+                for (let i = 0; i < baseLayout.tiles.length; i++) {
+                    if (matchedTileRects.has(i)) continue;
+                    if (protectedTileIndices.has(i)) continue;
+
+                    const side = [TOP, BOTTOM].find(
+                        s =>
+                            edgesEqual(reflowedEdges[i][s], move.oldCoord) &&
+                            edgesEqual(baseEdges[i][s], move.oldCoord)
+                    );
+                    if (side === undefined) continue;
+                    const candidateStart = baseEdges[i][LEFT];
+                    const candidateEnd = baseEdges[i][RIGHT];
+                    if (
+                        candidateStart > move.end + tolerance ||
+                        move.start > candidateEnd + tolerance
+                    )
+                        // skip non-overlapping perpendicular spans
+                        continue;
+                    // skip a horizontal move if a protected tile has top or bottom
+                    // edge in common with the candidate
+                    let protectedTileExists = false;
+                    for (const j of protectedTileIndices) {
+                        const jTop = baseEdges[j][TOP];
+                        const jBottom = baseEdges[j][BOTTOM];
+                        const maxStart = Math.max(
+                            candidateStart,
+                            baseEdges[j][LEFT]
+                        );
+                        const minEnd = Math.min(
+                            candidateEnd,
+                            baseEdges[j][RIGHT]
+                        );
+                        if (
+                            (edgesEqual(jTop, move.oldCoord) ||
+                                edgesEqual(jBottom, move.oldCoord)) &&
+                            minEnd - maxStart > tolerance
+                        ) {
+                            protectedTileExists = true;
+                            break;
+                        }
+                    }
+                    if (protectedTileExists) continue;
+
+                    // if the candidate passes all the above tests, apply the
+                    // moved edge as a reflow,
+                    reflowedEdges[i][side] = move.newCoord;
+                    move.start = Math.min(candidateStart, move.start);
+                    move.end = Math.max(candidateEnd, move.end);
+                    changed = true;
+                }
+            }
+        }
+
+        // apply boundary moves to tiles without a matched or protected window
+        // so the whole layout stays a valid partition without gaps or overlap
         for (let i = 0; i < baseLayout.tiles.length; i++) {
             if (matchedTileRects.has(i)) continue;
+            if (protectedTileIndices.has(i)) continue;
 
-            const baseTile = baseLayout.tiles[i];
-            const [baseLeft, baseTop, baseRight, baseBottom] = baseEdges[i];
-            let left = baseLeft;
-            let top = baseTop;
-            let right = baseRight;
-            let bottom = baseBottom;
-
-            const appliesToTile = (change: BoundaryChange) =>
-                change.groupIds.size === 0 ||
-                baseTile.groups.some(groupId => change.groupIds.has(groupId));
-
-            verticalChanges.forEach(change => {
-                if (!appliesToTile(change)) return;
-                if (edgesEqual(left, change.oldCoord)) left = change.newCoord;
-                if (edgesEqual(right, change.oldCoord)) right = change.newCoord;
-            });
-
-            horizontalChanges.forEach(change => {
-                if (!appliesToTile(change)) return;
-                if (edgesEqual(top, change.oldCoord)) top = change.newCoord;
-                if (edgesEqual(bottom, change.oldCoord))
-                    bottom = change.newCoord;
-            });
-
-            // leave untouched tiles as-is to avoid fractional drift
+            // no new tile if no edges changed
             if (
-                left === baseLeft &&
-                top === baseTop &&
-                right === baseRight &&
-                bottom === baseBottom
+                [LEFT, TOP, RIGHT, BOTTOM].every(s =>
+                    edgesEqual(reflowedEdges[i][s], baseEdges[i][s])
+                )
             )
                 continue;
-
+            const [left, top, right, bottom] = reflowedEdges[i];
             if (right - left <= tolerance || bottom - top <= tolerance)
                 return false;
 
@@ -954,9 +1043,58 @@ export class TilingManager {
                 }),
                 this._workArea
             );
-            reflowedTile.groups = [...baseTile.groups];
+            reflowedTile.groups = [...baseLayout.tiles[i].groups];
             changedTileIndices.add(i);
             updatedTiles[i] = reflowedTile;
+        }
+
+        // validation section
+        const finalEdges = updatedTiles.map(tile =>
+            edgesOf(TileUtils.apply_props(tile, this._workArea))
+        );
+        // 1 - verify that protected tiles didn't change
+        for (const i of protectedTileIndices) {
+            if (
+                !finalEdges[i].every((edge, s) =>
+                    edgesEqual(edge, baseEdges[i][s])
+                )
+            ) {
+                // at least one edge of a protected tile changed, abort
+                return false;
+            }
+        }
+        // 2 - make sure every updated tile is within the work area
+        const workAreaRight = this._workArea.x + this._workArea.width;
+        const workAreaBottom = this._workArea.y + this._workArea.height;
+        for (const finalEdge of finalEdges) {
+            if (!(
+                finalEdge[LEFT] >= this._workArea.x - tolerance &&
+                finalEdge[TOP] >= this._workArea.y - tolerance &&
+                finalEdge[RIGHT] <= workAreaRight + tolerance &&
+                finalEdge[BOTTOM] <= workAreaBottom + tolerance
+            )) {
+                return false;
+            }
+            // don't allow negative width tiles
+            if (
+                finalEdge[RIGHT] - finalEdge[LEFT] <= tolerance ||
+                finalEdge[BOTTOM] - finalEdge[TOP] <= tolerance
+            ) {
+                return false;
+            }
+        }
+        // 3 - verify no tiles overlap
+        for (let i = 0; i < finalEdges.length; i++) {
+            for (let j = i + 1; j < finalEdges.length; j++) {
+                const a = finalEdges[i];
+                const b = finalEdges[j];
+                const overlapWidth =
+                    Math.min(a[RIGHT], b[RIGHT]) - Math.max(a[LEFT], b[LEFT]);
+                const overlapHeight =
+                    Math.min(a[BOTTOM], b[BOTTOM]) - Math.max(a[TOP], b[TOP]);
+                if (overlapWidth > tolerance && overlapHeight > tolerance)
+                    return false;
+            }
         }
 
         return true;
